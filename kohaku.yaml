@@ -1,0 +1,13 @@
+name: kt-tinyasr
+version: 0.1.0
+description: Browser-side Chinese speech recognition (TinyASR WebAssembly); the recording stays in this browser.
+description_i18n:
+  zh-CN: 在浏览器本地运行的中文语音识别（TinyASR WebAssembly）；录音不离开这台设备。
+  zh-TW: 在瀏覽器本機執行的中文語音辨識（TinyASR WebAssembly）；錄音不離開這台裝置。
+ui:
+  sdk: ">=1.3,<2"
+  entry: ui/index.js
+  contributes:
+    - kind: voice-recognizer
+      id: tinyasr-zh
+      label: TinyASR 中文
