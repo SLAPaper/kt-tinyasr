@@ -8,9 +8,9 @@ additional permission for app stores (`LICENSE-EXCEPTION.md`).
 Own source, complete in this repository — the Corresponding Source for these:
 
 - `kohaku.yaml`
-- `ui/index.js`
-- `ui/engine/engine.js`, `ui/engine/worker.js`, `ui/engine/client.js`
-- `tools/fetch-models.mjs`, `tools/verify.mjs`, `tests/client.test.mjs`
+- `ui/index.js`, `ui/settings.js`, `ui/pack.js`
+- `ui/words/` (en, zh-CN, zh-TW, ja, de, ko)
+- JavaScript modules in `ui/engine/`, developer tools in `tools/` and tests in `tests/`
 - `README.md`, `NOTICE.md`, `LICENSE`, `LICENSE-EXCEPTION.md`
 
 Bundled binaries, unmodified from
@@ -52,8 +52,7 @@ cross-origin isolation.
 
 ## Models (not in this repository)
 
-The browser downloads these two files at first use from the pinned upstream
-commit and verifies their SHA-256:
+Pack IDs and decoder tags are adapted from [Kohaku-Lab/kt-tinyasr v0.1.0](https://github.com/Kohaku-Lab/kt-tinyasr/blob/b730e713c0fdbd78df6648ddfa2e50eaf3c4f13b/kt_tinyasr/models/catalogue.json) (GPL-3.0-or-later). `ui/engine/catalog.js` lists the browser distribution's exact filenames, compressed sizes and SHA-256 for all 38 language packs and the shared `tinylid.bin.gz` and `silero_vad.onnx.gz`. The browser fetches files on demand from the pinned upstream commit and verifies their checksums. Examples:
 
 - `models/zh.tzf.gz` — 37,248,441 bytes — SHA-256
   `5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea`

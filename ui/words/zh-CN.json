@@ -1,0 +1,19 @@
+{
+  "lead": "在浏览器里，KohakuTerrarium 用 TinyASR 把你说的话转成文字。声音不会离开这个浏览器，也不需要显卡。",
+  "none": "先下载一种语言即可开始。",
+  "yours": "适合你的",
+  "all": "所有语言",
+  "download": "下载",
+  "retry": "重试",
+  "stop": "停止",
+  "remove": "删除",
+  "arriving": "{done} / {size}",
+  "ready": "可以使用",
+  "failed": "下载中断：{error}",
+  "wrong": "没有成功：{error}",
+  "noCache": "这个浏览器无法保存下载的模型（没有可用的缓存存储）。",
+  "toVoice": "用它来听写",
+  "toVoiceHint": "在 设置 → 语音 中打开“语音输入用的模型”，在“在这个浏览器里”下面选择 TinyASR Browser。然后在 HTTPS 或 localhost 的页面上使用麦克风按钮。",
+  "openVoice": "打开 设置 → 语音",
+  "licence": "TinyASR 连同模型都是 Dmytro Karaush 的作品，采用 {licence} 许可证。模型来源：{page}"
+}

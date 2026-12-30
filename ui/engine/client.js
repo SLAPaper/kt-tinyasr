@@ -1,37 +1,16 @@
 /**
- * The page side of the tinyasr engine: fetches the WASM and the model once,
- * keeps one worker, runs one transcription at a time.
- *
- * Model and VAD are the pinned files of dkaraush/tinyasr (GPL-3.0-or-later);
- * their gzip bytes are checked against the pinned SHA-256 and kept in Cache
- * Storage when the browser has it. The WASM comes from this package.
+ * The page side of the tinyasr engine: fetches the WASM once, keeps one
+ * worker with one recognizer model loaded, runs language detection among the
+ * downloaded languages when several candidates remain, and runs one request
+ * at a time. Model packs come from models.js, candidate languages from
+ * languages.js.
  */
 
-import { abortError, languageFor, TinyAsrError } from "./engine.js"
+import { abortError, contextWords, TinyAsrError } from "./engine.js"
+import { candidates } from "./languages.js"
+import { FILES, verified } from "./models.js"
 
-const UPSTREAM =
-  "https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/models/"
-const FILES = {
-  model: {
-    url: UPSTREAM + "zh.tzf.gz",
-    sha256: "5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea",
-    bytes: 37248441,
-  },
-  vad: {
-    url: UPSTREAM + "silero_vad.onnx.gz",
-    sha256: "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
-    bytes: 1936861,
-  },
-}
-const CACHE = "kt-tinyasr-1"
 const WASM = ["engine/tinyasr-relaxed.wasm", "engine/tinyasr.wasm"]
-
-async function sha256Hex(buffer) {
-  const digest = await crypto.subtle.digest("SHA-256", buffer)
-  let hex = ""
-  for (const byte of new Uint8Array(digest)) hex += byte.toString(16).padStart(2, "0")
-  return hex
-}
 
 /** Gzip bytes unpacked; anything else as it is (a server may have done it). */
 async function gunzipped(buffer) {
@@ -39,41 +18,6 @@ async function gunzipped(buffer) {
   if (head[0] !== 0x1f || head[1] !== 0x8b) return buffer
   const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream("gzip"))
   return new Response(stream).arrayBuffer()
-}
-
-async function cacheHit(spec) {
-  if (typeof caches === "undefined") return null
-  try {
-    const cache = await caches.open(CACHE)
-    const hit = await cache.match(spec.url)
-    return hit ? await hit.arrayBuffer() : null
-  } catch {
-    return null
-  }
-}
-
-async function cachePut(spec, buffer) {
-  if (typeof caches === "undefined") return
-  try {
-    const cache = await caches.open(CACHE)
-    await cache.put(spec.url, new Response(buffer))
-  } catch {
-    // A full or refused cache still lets this transcription run.
-  }
-}
-
-/** The pinned file: from Cache Storage when intact, else downloaded and checked. */
-async function verified(spec, signal) {
-  const hit = await cacheHit(spec)
-  if (hit && (await sha256Hex(hit)) === spec.sha256) return hit
-  const res = await fetch(spec.url, { signal })
-  if (!res.ok) throw new TinyAsrError("engine_failed", `could not download ${spec.url}: ${res.status}`)
-  const buffer = await res.arrayBuffer()
-  if ((await sha256Hex(buffer)) !== spec.sha256) {
-    throw new TinyAsrError("engine_failed", `wrong checksum for ${spec.url}`)
-  }
-  await cachePut(spec, buffer)
-  return buffer
 }
 
 /** The package's WASM: relaxed SIMD where the browser takes it, else plain SIMD128. */
@@ -99,18 +43,33 @@ function toFloat32(samples) {
   throw new TypeError("samples must be a 16 kHz mono Int16Array")
 }
 
+/** The language a LID code and a candidate share ("ku-Sorani" and "ku" are one). */
+function baseOf(code) {
+  return String(code || "")
+    .toLowerCase()
+    .replaceAll("_", "-")
+    .split("-")[0]
+}
+
 /**
  * Make one engine. `assetUrl(path)` gives a URL below this package's UI root
- * (KT's `kt.assetUrl`). `transcribe({ samples, language, signal })` resolves to
- * the text; `dispose()` ends the worker.
+ * (KT's `kt.assetUrl`). `transcribe({ samples, language, signal, words })`
+ * resolves to the text; `words` is an optional list of phrases to bias toward;
+ * `dispose()` ends the worker.
  */
 export function createTinyAsr({ assetUrl }) {
   let worker = null
-  let opened = null
+  let workerWasm = false
+  let lidLoaded = false
+  let loadedId = null
+  let wasmBytes = null
+  let vadBytes = null
+  let lidBytes = null
   let seq = 0
   let queue = Promise.resolve()
   let disposed = false
   const pending = new Map()
+  const active = new Set()
 
   function rejectAll(error) {
     for (const entry of pending.values()) entry.reject(error)
@@ -123,7 +82,9 @@ export function createTinyAsr({ assetUrl }) {
       worker.terminate()
       worker = null
     }
-    opened = null
+    workerWasm = false
+    lidLoaded = false
+    loadedId = null
   }
 
   function onMessage(event) {
@@ -136,68 +97,33 @@ export function createTinyAsr({ assetUrl }) {
     else entry.reject(new TinyAsrError(msg.code || "engine_failed", msg.message || "tinyasr failed"))
   }
 
-  function request(payload, transfer = []) {
-    return new Promise((resolve, reject) => {
-      const id = ++seq
-      pending.set(id, { resolve, reject })
-      worker.postMessage({ ...payload, id }, transfer)
-    })
-  }
-
-  function ensureOpen(signal) {
-    if (opened) return opened
-    if (signal?.aborted) return Promise.reject(abortError())
-    // Aborting the caller's signal aborts the downloads started for it.
-    const loading = new AbortController()
-    const onAbort = () => loading.abort()
-    signal?.addEventListener("abort", onAbort, { once: true })
-    opened = (async () => {
-      worker = new Worker(assetUrl("engine/worker.js"), { type: "module" })
-      worker.onmessage = onMessage
-      worker.onerror = (event) => {
-        event?.preventDefault?.()
-        broken(event?.message || "tinyasr worker failed")
-      }
-      worker.onmessageerror = () => broken("tinyasr worker message failed")
-      const [wasm, modelGz, vadGz] = await Promise.all([
-        loadWasm(assetUrl, loading.signal),
-        verified(FILES.model, loading.signal),
-        verified(FILES.vad, loading.signal),
-      ])
-      const [model, vad] = await Promise.all([gunzipped(modelGz), gunzipped(vadGz)])
-      await request({ type: "open", wasm, model, vad }, [wasm, model, vad])
-    })()
-      .catch((error) => {
-        opened = null
-        if (worker) {
-          worker.terminate()
-          worker = null
-        }
-        throw error
-      })
-      .finally(() => signal?.removeEventListener("abort", onAbort))
-    return opened
-  }
-
-  async function send(samples, language, signal) {
-    if (signal?.aborted) throw abortError()
-    await ensureOpen(signal)
-    if (signal?.aborted) throw abortError()
-    const float32 = toFloat32(samples)
-    const id = ++seq
-    const reply = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
-    const onAbort = () => worker?.postMessage({ id: ++seq, type: "cancel", target: id })
-    signal?.addEventListener("abort", onAbort, { once: true })
-    try {
-      worker.postMessage({ id, type: "transcribe", samples: float32, language: languageFor(language) }, [
-        float32.buffer,
-      ])
-      const msg = await reply
-      return msg.text
-    } finally {
-      signal?.removeEventListener("abort", onAbort)
-      pending.delete(id)
+  function ensureWorker() {
+    if (disposed) throw new TinyAsrError("engine_failed", "tinyasr was disposed")
+    if (worker) return worker
+    worker = new Worker(assetUrl("engine/worker.js"), { type: "module" })
+    worker.onmessage = onMessage
+    worker.onerror = (event) => {
+      event?.preventDefault?.()
+      broken(event?.message || "tinyasr worker failed")
     }
+    worker.onmessageerror = () => broken("tinyasr worker message failed")
+    workerWasm = false
+    lidLoaded = false
+    loadedId = null
+    return worker
+  }
+
+  function post(payload, transfer = []) {
+    const w = ensureWorker()
+    const id = ++seq
+    const promise = new Promise((resolve, reject) => pending.set(id, { resolve, reject }))
+    try {
+      w.postMessage({ ...payload, id }, transfer)
+    } catch (error) {
+      pending.delete(id)
+      return { id, promise: Promise.reject(error) }
+    }
+    return { id, promise }
   }
 
   function withAbort(promise, signal) {
@@ -218,25 +144,160 @@ export function createTinyAsr({ assetUrl }) {
     })
   }
 
-  function transcribe({ samples, language = "", signal } = {}) {
+  async function ensureWasm(signal) {
+    ensureWorker()
+    if (!wasmBytes) wasmBytes = await loadWasm(assetUrl, signal)
+    if (signal?.aborted) throw abortError()
+    if (!workerWasm) {
+      const copy = wasmBytes.slice(0)
+      await post({ type: "wasm", wasm: copy }, [copy]).promise
+      workerWasm = true
+    }
+    if (signal?.aborted) throw abortError()
+  }
+
+  async function loadShared(signal) {
+    if (signal?.aborted) throw abortError()
+    if (!vadBytes || !lidBytes) {
+      const [vadGz, lidGz] = await Promise.all([
+        vadBytes ? null : verified(FILES.vad, signal),
+        lidBytes ? null : verified(FILES.lid, signal),
+      ])
+      if (signal?.aborted) throw abortError()
+      if (vadGz && !vadBytes) vadBytes = new Uint8Array(await gunzipped(vadGz))
+      if (lidGz && !lidBytes) lidBytes = new Uint8Array(await gunzipped(lidGz))
+      if (signal?.aborted) throw abortError()
+    }
+  }
+
+  async function ensureLid(signal) {
+    await ensureWasm(signal)
+    await loadShared(signal)
+    if (signal?.aborted) throw abortError()
+    if (!lidLoaded) {
+      const lidCopy = lidBytes.slice()
+      const vadCopy = vadBytes.slice()
+      await post({ type: "lid", lid: lidCopy.buffer, vad: vadCopy.buffer }, [lidCopy.buffer, vadCopy.buffer])
+        .promise
+      lidLoaded = true
+    }
+    if (signal?.aborted) throw abortError()
+  }
+
+  async function ensureModel(model, signal) {
+    if (signal?.aborted) throw abortError()
+    if (loadedId === model.id) return
+    await ensureWasm(signal)
+    const [modelGz] = await Promise.all([verified(model, signal), loadShared(signal)])
+    if (signal?.aborted) throw abortError()
+    const modelBuffer = await gunzipped(modelGz)
+    if (signal?.aborted) throw abortError()
+    const vadCopy = vadBytes.slice()
+    loadedId = null
+    await post({ type: "open", model: modelBuffer, vad: vadCopy.buffer }, [modelBuffer, vadCopy.buffer]).promise
+    loadedId = model.id
+    if (signal?.aborted) throw abortError()
+  }
+
+  async function detectLanguage(float32, codes, signal) {
+    await ensureLid(signal)
+    if (signal?.aborted) throw abortError()
+    const audio = float32.slice()
+    const { id, promise } = post({ type: "detect", samples: audio, candidates: codes }, [audio.buffer])
+    const onAbort = () => worker?.postMessage({ id: ++seq, type: "cancel", target: id })
+    signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      const msg = await promise
+      if (msg.cancelled) throw abortError()
+      if (signal?.aborted) throw abortError()
+      return msg.language ? { language: msg.language, p: msg.p } : null
+    } finally {
+      signal?.removeEventListener("abort", onAbort)
+      pending.delete(id)
+    }
+  }
+
+  async function transcribeOnce(float32, language, signal, words) {
+    if (signal?.aborted) throw abortError()
+    const audio = float32.slice()
+    const { id, promise } = post({ type: "transcribe", samples: audio, language, words }, [audio.buffer])
+    const onAbort = () => worker?.postMessage({ id: ++seq, type: "cancel", target: id })
+    signal?.addEventListener("abort", onAbort, { once: true })
+    try {
+      const msg = await promise
+      if (msg.cancelled) throw abortError()
+      if (signal?.aborted) throw abortError()
+      return msg.text
+    } finally {
+      signal?.removeEventListener("abort", onAbort)
+      pending.delete(id)
+    }
+  }
+
+  async function runTranscription(samples, language, signal, words) {
+    if (disposed) throw new TinyAsrError("engine_failed", "tinyasr was disposed")
+    if (signal.aborted) throw abortError()
+    const float32 = toFloat32(samples)
+    const list = await candidates(language ?? "")
+    if (signal.aborted) throw abortError()
+    if (!Array.isArray(list) || !list.length) {
+      throw new TinyAsrError("engine_failed", `no language model is available for "${language || "automatic"}"`)
+    }
+    let chosen = list[0]
+    const codes = []
+    for (const one of list) {
+      const code = String(one?.code || "").trim()
+      if (code && !codes.some((seen) => baseOf(seen) === baseOf(code))) codes.push(code)
+    }
+    if (list.length > 1 && codes.length > 1) {
+      const found = await detectLanguage(float32, codes, signal)
+      if (found?.language) {
+        const hit = String(found.language).toLowerCase()
+        const exact = list.find((one) => String(one?.code || "").toLowerCase() === hit)
+        const match = exact || list.find((one) => baseOf(one?.code) === baseOf(found.language))
+        if (match) chosen = match
+      }
+    }
+    if (!chosen?.model) throw new TinyAsrError("engine_failed", "no language model is available")
+    await ensureModel(chosen.model, signal)
+    return transcribeOnce(float32, chosen.language, signal, words)
+  }
+
+  function transcribe({ samples, language = "", signal, words } = {}) {
     if (disposed) return Promise.reject(new TinyAsrError("engine_failed", "tinyasr was disposed"))
     if (signal?.aborted) return Promise.reject(abortError())
-    const run = queue.then(() => send(samples, language, signal))
+    const controller = new AbortController()
+    const onCallerAbort = () => controller.abort()
+    signal?.addEventListener("abort", onCallerAbort, { once: true })
+    active.add(controller)
+    const context = contextWords(words)
+    const run = queue.then(() => runTranscription(samples, language, controller.signal, context))
     queue = run.then(
       () => {},
       () => {},
     )
-    return withAbort(run, signal)
+    return withAbort(run, controller.signal).finally(() => {
+      signal?.removeEventListener("abort", onCallerAbort)
+      active.delete(controller)
+    })
   }
 
   function dispose() {
+    if (disposed) return
     disposed = true
+    for (const controller of active) controller.abort()
+    active.clear()
     rejectAll(new TinyAsrError("engine_failed", "tinyasr was disposed"))
     if (worker) {
       worker.terminate()
       worker = null
     }
-    opened = null
+    workerWasm = false
+    lidLoaded = false
+    loadedId = null
+    wasmBytes = null
+    vadBytes = null
+    lidBytes = null
   }
 
   return { transcribe, dispose }

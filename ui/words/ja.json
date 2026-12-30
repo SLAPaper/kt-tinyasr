@@ -1,0 +1,19 @@
+{
+  "lead": "このブラウザーでは、KohakuTerrarium が TinyASR で話した内容を文字にします。音声がこのブラウザーの外に出ることはなく、グラフィックボードも要りません。",
+  "none": "まず言語を 1 つダウンロードしてください。",
+  "yours": "おすすめ",
+  "all": "すべての言語",
+  "download": "ダウンロード",
+  "retry": "もう一度試す",
+  "stop": "中止",
+  "remove": "削除",
+  "arriving": "{done} / {size}",
+  "ready": "使えます",
+  "failed": "ダウンロードが中断しました: {error}",
+  "wrong": "うまくいきませんでした: {error}",
+  "noCache": "このブラウザーはダウンロードしたモデルを保存できません（Cache Storage が使えません）。",
+  "toVoice": "音声入力に使う",
+  "toVoiceHint": "設定 → 音声 で「音声入力用のモデル」を開き、「このブラウザーで」の下で TinyASR Browser を選びます。あとは HTTPS か localhost のページでマイクボタンを使ってください。",
+  "openVoice": "設定 → 音声 を開く",
+  "licence": "TinyASR はモデルも含めて Dmytro Karaush の作品で、ライセンスは {licence} です。モデル: {page}"
+}

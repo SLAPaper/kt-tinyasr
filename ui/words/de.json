@@ -1,0 +1,19 @@
+{
+  "lead": "In diesem Browser schreibt KohakuTerrarium mit TinyASR auf, was du sagst. Nichts davon verlässt diesen Browser, und eine Grafikkarte ist nicht nötig.",
+  "none": "Lade zuerst eine Sprache herunter.",
+  "yours": "Für dich",
+  "all": "Alle Sprachen",
+  "download": "Herunterladen",
+  "retry": "Erneut versuchen",
+  "stop": "Anhalten",
+  "remove": "Löschen",
+  "arriving": "{done} von {size}",
+  "ready": "Bereit",
+  "failed": "Der Download ist abgebrochen: {error}",
+  "wrong": "Das hat nicht geklappt: {error}",
+  "noCache": "Dieser Browser kann heruntergeladene Modelle nicht behalten (Cache Storage ist nicht verfügbar).",
+  "toVoice": "Zum Diktieren verwenden",
+  "toVoiceHint": "Öffne Einstellungen → Sprache, öffne dort Modell für die Spracheingabe und wähle TinyASR Browser unter In diesem Browser. Benutze dann auf HTTPS oder localhost die Mikrofontaste.",
+  "openVoice": "Einstellungen → Sprache öffnen",
+  "licence": "TinyASR ist mitsamt den Modellen von Dmytro Karaush und steht unter der {licence}. Modelle: {page}"
+}

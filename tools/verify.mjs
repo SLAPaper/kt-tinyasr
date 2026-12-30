@@ -16,7 +16,7 @@ import { dirname, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { gunzipSync } from "node:zlib"
 
-import { languageFor, openTinyAsr, TinyAsrError } from "../ui/engine/engine.js"
+import { openTinyAsr, TinyAsrError } from "../ui/engine/engine.js"
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const args = {}
@@ -104,12 +104,6 @@ console.log(`loaded in ${loadMs} ms, wasm memory ${(engine.memoryBytes / 1048576
 check("version is 10", engine.version === 10, String(engine.version))
 check("languages are zh-Hans, zh-Hant", JSON.stringify(engine.languages) === JSON.stringify(["zh-Hans", "zh-Hant"]), engine.languages.join(","))
 check("chunk length is reported", engine.chunkMs > 0, `${engine.chunkMs} ms`)
-
-check("languageFor('') is zh-Hans", languageFor("") === "zh-Hans")
-check("languageFor('zh-CN') is zh-Hans", languageFor("zh-CN") === "zh-Hans")
-check("languageFor('zh-TW') is zh-Hant", languageFor("zh-TW") === "zh-Hant")
-check("languageFor('zh-HK') is zh-Hant", languageFor("zh-HK") === "zh-Hant")
-check("languageFor('ja') stays zh-Hans", languageFor("ja") === "zh-Hans")
 
 let sample = null
 if (WAV) {

@@ -1,13 +1,25 @@
-name: kt-tinyasr
+name: kt-tinyasr-browser
 version: 0.1.0
-description: Browser-side Chinese speech recognition (TinyASR WebAssembly); the recording stays in this browser.
+description: Browser-side multilingual speech recognition (TinyASR WebAssembly); the recording stays in this browser.
 description_i18n:
-  zh-CN: 在浏览器本地运行的中文语音识别（TinyASR WebAssembly）；录音不离开这台设备。
-  zh-TW: 在瀏覽器本機執行的中文語音辨識（TinyASR WebAssembly）；錄音不離開這台裝置。
+  zh-CN: 在浏览器本地运行的多语言语音识别（TinyASR WebAssembly）；录音不离开这台设备。
+  zh-TW: 在瀏覽器本機執行的多語言語音辨識（TinyASR WebAssembly）；錄音不離開這台裝置。
 ui:
   sdk: ">=1.3,<2"
   entry: ui/index.js
+  i18n:
+    en: ui/words/en.json
+    zh-CN: ui/words/zh-CN.json
+    zh-TW: ui/words/zh-TW.json
+    ja: ui/words/ja.json
+    de: ui/words/de.json
+    ko: ui/words/ko.json
   contributes:
     - kind: voice-recognizer
-      id: tinyasr-zh
-      label: TinyASR 中文
+      id: tinyasr
+      label: TinyASR Browser
+      description: Settings → TinyASR Browser · ~35 MB / pack
+    - kind: settings
+      id: models
+      label: TinyASR Browser
+      icon: i-carbon-microphone

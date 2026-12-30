@@ -1,0 +1,19 @@
+{
+  "lead": "KohakuTerrarium writes down what you say in this browser with TinyASR. Nothing you say leaves this browser, and no graphics card is needed.",
+  "none": "Download a language to begin.",
+  "yours": "For you",
+  "all": "All languages",
+  "download": "Download",
+  "retry": "Try again",
+  "stop": "Stop",
+  "remove": "Delete",
+  "arriving": "{done} of {size}",
+  "ready": "Ready",
+  "failed": "The download broke off: {error}",
+  "wrong": "That did not work: {error}",
+  "noCache": "This browser cannot keep downloaded models (Cache Storage is not available).",
+  "toVoice": "Choose it for dictation",
+  "toVoiceHint": "In Settings → Voice, open Model for voice input and choose TinyASR Browser under In this browser. Then use the microphone button on HTTPS or localhost.",
+  "openVoice": "Open Settings → Voice",
+  "licence": "TinyASR, its models included, is by Dmytro Karaush and stands under the {licence}. Models: {page}"
+}

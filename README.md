@@ -1,126 +1,74 @@
-# kt-tinyasr
+# kt-tinyasr-browser
 
-Browser-side Chinese dictation for KohakuTerrarium's microphone button. Runs
-TinyASR in single-threaded WebAssembly inside a worker: the recording never
-leaves the browser.
+Dictate in KT's message box on the device where you speak. TinyASR runs in a browser worker with single-threaded WebAssembly. Neither audio nor language detection goes to the KT host. The extension downloads model files from GitHub. Dictation puts the transcript in the message box for you to review; hands-free conversations send what you said when you pause.
 
-A separate `kt` package, not part of KT Core. Requires the `voice-recognizer`
-UI contribution kind (KT UI SDK 1.3). Builds without that extension point
-cannot use this package, even if they support server-side voice services.
+This is a separate package from [Kohaku-Lab/kt-tinyasr](https://github.com/Kohaku-Lab/kt-tinyasr), which runs on the computer hosting KT. You can install both. This package needs a KT build with the `voice-recognizer` contribution (UI SDK 1.3), not just server-side voice services.
 
 ## Install and use
 
-```sh
-kt install https://github.com/SLAPaper/kt-tinyasr.git
-```
-
-Reload KT, open **Settings → Voice** in the browser you want to dictate in,
-and choose **TinyASR 中文**. Use the microphone button on HTTPS or localhost.
-The first transcription downloads about 39 MB of model files from GitHub.
-Wait for the text to appear in the input box, then review and send it.
-This package supports dictation, not hands-free conversation.
-
-## What it does
-
-- One `voice-recognizer` contribution, id `tinyasr-zh` (selector
-  `ext:kt-tinyasr/tinyasr-zh`), label **TinyASR 中文**, backed by the `zh.tzf`
-  model pack (`zh-Hans` and `zh-Hant`).
-- Takes the finished recording that KT already made: `samples`, a 16 kHz mono
-  `Int16Array`, plus `language` (KT's spoken-language tag such as `zh-TW` /
-  `zh-CN` / `""`) and an `AbortSignal`. Returns the recognised text.
-- Language variant: `zh-TW` / `zh-HK` / `zh-MO` / `zh-Hant` → `zh-Hant`;
-  everything else (including `""`) → `zh-Hans`.
-
-Not included on purpose: any UI of its own, microphone/insertion/retry/cancel
-(those stay in KT), language identification (`tinylid`), paragraph splitting
-(`tinypar`), streaming captions, or an extra VAD — tinyasr's built-in Silero
-VAD is used, and its `silero_vad.onnx` is passed at load time.
-
-## Recognizer contract
-
-```js
-kt.registerVoiceRecognizer("tinyasr-zh", async ({ samples, language, signal }) => text)
-```
-
-- Returns the text; an empty string when nothing was heard (KT then shows
-  `silent` and drops the recording).
-- Any engine/load/network/checksum failure throws an `Error` with
-  `code: "client_failed"` (KT keeps the recording and can retry).
-- Aborted `signal` → rejects with `AbortError` (KT ignores late results).
-- `signal` abort: the call rejects at once; the worker is told to cancel and
-  stops at the next chunk boundary (5 s of audio). A cancelled request frees
-  its file object; the loaded model stays warm for the next call. Abort during
-  the first model download (reaches `fetch` as its `AbortSignal`), terminates the
-  half-made worker and clears the load, so the next request starts a fresh
-  download instead of waiting behind the cancelled one.
-
-## Runtime facts (verified)
-
-- Single-threaded WASM only: `ui/engine/tinyasr.wasm` (SIMD128, 885,977 B,
-  sha256 `feaf674f…`) and `ui/engine/tinyasr-relaxed.wasm` (relaxed SIMD,
-  881,201 B, sha256 `02f5b68c…`), chosen with `WebAssembly.validate`. The
-  module imports only `env.now` and exports its own memory: no
-  `SharedArrayBuffer`, no COOP/COEP, no cross-origin isolation. The worker is
-  a module worker loaded from the package's own asset URL (`kt.assetUrl`).
-- Models are downloaded on first use from the pinned upstream commit and
-  verified by SHA-256; the gzip bytes are cached in Cache Storage under
-  `kt-tinyasr-1` (key: the pinned URL). No model weights are kept in this
-  repository.
-  - `zh.tzf.gz` — 37,248,441 B → 49,852,403 B, languages `zh-Hans`,
-    `zh-Hant`, TZF6B, sha256
-    `5c381dab6ed388ac485c957835e3fe0d67edaebf00c98163b0666dabab478eea`
-  - `silero_vad.onnx.gz` — 1,936,861 B → 2,204,103 B, sha256
-    `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13`
-  - Pinned base:
-    `https://raw.githubusercontent.com/dkaraush/tinyasr/8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0/models/`
-  - HuggingFace's copy of `zh.tzf.gz` has different gzip bytes (37,248,428 B)
-    but identical decompressed content (sha256 `77e634e6…`).
-- WASM memory grows to ~113 MiB after loading (the 50 MB model plus the
-  input copy at load; WASM memory never shrinks).
-- Load time measured in Node: ~110 ms for the model + VAD.
-- Transcribing a 4.17 s Chinese sentence (macOS `say`, 16 kHz mono 16-bit):
-  224 ms (~19× realtime), single-thread plain SIMD128, greedy beam (beam=1).
-  `zh-Hant` gives the Traditional text from the same audio.
-- Chromium, same sentence, module worker + Int16 input: first use 5066 ms
-  (includes the 39 MB download from the pinned URL); after Cache Storage,
-  reload → ready + transcript 510 ms; warm call 161 ms. Abort during a 12.5 s
-  transcription rejected with `AbortError` 52 ms later, and the next call
-  transcribed normally.
-- Model loading validates the file: a corrupt or wrong-version model returns
-  NULL with a reason (`not a tinyasr model file (TZF1/…/TZF7)`). Language must
-  be one of the model's; empty, a list, or an unknown code fails with a reason.
-
-## Reproduce
+From this checkout:
 
 ```sh
-git clone https://github.com/SLAPaper/kt-tinyasr.git
-cd kt-tinyasr
-node tools/fetch-models.mjs                      # pinned files → models/, sha256 checked
-say -v Tingting --data-format=LEI16@16000 --file-format=WAVE -o /tmp/zh.wav \
-  "今天天气很好，我们一起去公园散步吧。"
+kt install "$PWD" --no-deps
+```
+
+1. Reload KT on HTTPS or localhost. Open **Settings → TinyASR Browser**. Download the packs for the languages you speak (typically 35 MB per pack, plus about 6 MB shared). No need to download every pack.
+2. In **Settings → Voice → Model for voice input**, choose **TinyASR Browser** under **In this browser**. If you tried the Chinese-only prototype, select the new entry again. The Chinese model cache is reused.
+3. Under **You speak**, choose a language or let KT ask the extension to detect it each time. Tap the microphone in a message box, speak and tap again. Review the text and send it. For hands-free conversation, see below.
+
+## Hands-free conversation
+
+Hands-free conversation works with this browser model too. In **Settings → Voice**, turn on **Button for talking** under **Talking (experimental)** (and adjust **Sent after a pause** to taste), then tap the talk button beside the microphone. What you say is written into the message box and sent automatically when you pause; the answer is read aloud when reading is enabled. While a session stays on this browser model, nothing is uploaded for transcription.
+
+- **Switching between KT and browser models applies only to the next session.** Changing **Model for voice input** does not switch a conversation that is already open or a recording that was already made: they keep the recognizer bound when they started. End the current conversation and start a new one to use the new choice.
+- **Rerouting after a failure happens after you end, in the dictation row.** Do not switch models mid-session to reroute failed speech. End the conversation first; unsent audio that was kept is handed to the voice line above the message box. There you can retry with the recording's original recognizer or explicitly pick a one-time destination for that recording alone — KT's model (uploads that recording once) or a browser recognizer (stays in this browser) — without changing your long-term choice.
+
+## Languages
+
+There is one recognizer (`ext:kt-tinyasr-browser/tinyasr`) for all 38 model packs in the [official v0.1.0 catalogue](https://github.com/Kohaku-Lab/kt-tinyasr/blob/v0.1.0/kt_tinyasr/models/catalogue.json). A pack can cover multiple languages; several packs include English. The 94 distinct decoder labels include writing variants, not 94 distinct spoken languages.
+
+- An explicit KT language takes precedence. A cached pack containing that language is preferred. If none is present, the first matching pack is downloaded on demand. Unsupported languages fail rather than silently using another language or uploading the recording.
+- Without a hint, detection is limited to the languages of cached packs. With an empty cache the browser's preferred supported language, or English, selects one initial pack. Download other languages first to make them candidates. KT can supply the page language by default; choose automatic detection explicitly to use multiple languages.
+- A spoken language and its writing variants are different things. For example, `zh-TW` requests traditional characters, `zh-CN` simplified. The language detector does not distinguish writing systems. Automatic mode uses browser preferences and then the catalogue default.
+
+## Context words and beam
+
+KT passes an optional `words: string[]` with each recording: the custom words from **Settings → Voice** plus the names of the current session (creatures, channels, project, files). The recognizer hands them to `tinyasr_file_set_context` before decoding, so the beam search favours these phrases. The list is trimmed, deduplicated and capped at 64 words of 200 characters. tinyasr's own raw-text extraction then filters it: words shorter than 3 characters, common single-token words, unpronounceable strings and phrases over 8 BPE pieces are ignored. In the measurements below `PR`, `git` and `diff` were such drops; words are a hint, and silence still returns no text.
+
+The full-context beam width defaults to **4**, the same as the native TinyASR package: context biasing only acts in beam search (beam 1 is greedy and ignores the words completely). Measured on a Mac (Apple M5 Max, single-threaded WebAssembly, pinned `zh.tzf` and `en-ru-uk.tzf`, 11 Chinese sentences with English programming terms, a 23-word list, 12 ordinary Chinese sentences, silence and noise):
+
+| beam | terms found, with words | terms found, without | 23 clips | WASM memory |
+|---|---|---|---|---|
+| 1 | 7 / 26 | 7 / 26 | 5.8 s | 113.1 MiB |
+| 2 | 14 / 26 | 7 / 26 | 7.6 s | 113.1 MiB |
+| 4 | 18 / 26 | 7 / 26 | 8.0–8.9 s | 113.1 MiB |
+
+- Ordinary Chinese sentences came out the same at beam 1, 2 and 4 and with or without words, apart from one extra comma at beam 2/4 on one of twelve. Silence, noise and ordinary speech never produced a context word.
+- The English-only set (4 sentences, `en-ru-uk.tzf`) found 9 of 11 terms at every beam width; its baseline was already high and the words made no difference there.
+- Memory stayed at 113.1 MiB across beams, up to 64 words and 20 repeated calls. In a Chromium worker a warm 3.9 s sentence took 333–358 ms with beam 4 and words; aborting a 21.4 s recording settled in 159–299 ms at the next chunk boundary and the next recording ran normally.
+
+## Storage and privacy
+
+The settings page shows download sizes, progress, cancellation, retry and deletion. Browser Cache Storage (`kt-tinyasr-1`) holds compressed models keyed by pinned URL. If a download started on the settings page cannot write to Cache Storage (for example when storage is full or writes are refused), its row shows the error and offers retry; a download triggered by transcription still runs in memory without caching, so dictation is not blocked by a full cache. Browsers may evict cached files. The same browser profile and origin can share these files across KT accounts. The selected recognizer is specific to the account and host. Deleting a pack removes the cached copy; dictating with an explicit language can download it again.
+
+The worker takes 16 kHz mono audio supplied by KT. The package only supplies transcription: recording, sending messages and reading answers aloud belong to KT, and model weights are not bundled. Use a modern browser with WebAssembly SIMD, workers, Web Crypto and gzip decompression.
+
+## Development
+
+```sh
+node --test tests/*.test.mjs
+# Optional Chinese smoke test (macOS):
+node tools/fetch-models.mjs
+say -v Tingting --data-format=LEI16@16000 --file-format=WAVE -o /tmp/zh.wav '今天天气很好，我们一起去公园散步吧。'
 node tools/verify.mjs --wav /tmp/zh.wav
-node --test tests/client.test.mjs               # cancel during download (fake Worker/fetch)
+# Optional real-model tests: unpacked zh.tzf, silero_vad.onnx, tinylid.bin,
+# en-ru-uk.tzf, zh*.wav, en*.wav and one code*.wav (e.g. code01.wav saying
+# '这个项目用 Docker 部署，先跑一下 git diff 看看改动。') in one folder:
+TINYASR_TEST_MODELS=/path/to/models node --test tests/*.test.mjs
 ```
 
-`verify.mjs` loads the same `ui/engine/engine.js` the worker uses, in Node,
-and checks: version 10; languages `zh-Hans`/`zh-Hant`; chunk 640 ms; language
-mapping; `zh-Hans` → `今天天气很好，我们一起去公园散步吧。`; `zh-Hant` →
-`今天天氣很好，我們一起去公園散步吧。`; silence → `""`; unknown language
-fails with code; corrupt model fails to load; abort between chunks works and
-the engine still transcribes afterwards; a disposed engine refuses work.
+`ui/engine/catalog.js` records the exact browser distribution sizes and SHA-256 digests. To regenerate, run `node tools/catalog.mjs /path/to/kt-tinyasr/kt_tinyasr/models/catalogue.json` with the official v0.1.0 checkout. This developer command downloads all 40 compressed assets (about 1.4 GB total); normal use does not. Review changes before distributing. Gzip bytes can differ across distribution sites.
 
 ## Licence
 
-- This package: GPL-3.0-or-later (`LICENSE`), with the upstream additional
-  permission for app stores (`LICENSE-EXCEPTION.md`).
-- The bundled WASM and the downloaded models are from
-  [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) commit
-  `8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0`, GPL-3.0-or-later — the same
-  licence. Distributing the package or the models means providing the
-  corresponding source (this package + upstream at that commit) and licence
-  text. The app-store permission only lifts conflicting store terms; the GPL
-  duties remain.
-- Training data: YODAS v3 (ESPnet, CC BY 3.0). VAD: Silero VAD (MIT).
-- `NOTICE.md` lists the exact files shipped, their SHA-256, where the source
-  is and how the bundled WASM was built. `models/` (downloaded, git-ignored)
-  is never part of the repository.
+GPL-3.0-or-later with the upstream app-store permission. See `LICENSE`, `LICENSE-EXCEPTION.md` and [NOTICE.md](NOTICE.md) for upstream sources, attribution, the WASM build and corresponding-source obligations. Training data: YODAS v3 (ESPnet, CC BY 3.0). Silero VAD: MIT.

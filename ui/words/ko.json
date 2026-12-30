@@ -1,0 +1,19 @@
+{
+  "lead": "이 브라우저에서는 KohakuTerrarium이 TinyASR로 말한 내용을 글로 바꿉니다. 음성은 이 브라우저를 떠나지 않으며 그래픽 카드도 필요 없습니다.",
+  "none": "먼저 언어를 하나 다운로드하세요.",
+  "yours": "추천",
+  "all": "모든 언어",
+  "download": "다운로드",
+  "retry": "다시 시도",
+  "stop": "중지",
+  "remove": "삭제",
+  "arriving": "{done} / {size}",
+  "ready": "사용 가능",
+  "failed": "다운로드가 중단되었습니다: {error}",
+  "wrong": "실패했습니다: {error}",
+  "noCache": "이 브라우저는 내려받은 모델을 보관할 수 없습니다(Cache Storage를 쓸 수 없음).",
+  "toVoice": "받아쓰기에 사용",
+  "toVoiceHint": "설정 → 음성에서 ‘음성 입력용 모델’을 열고 ‘이 브라우저에서’ 아래에서 TinyASR Browser를 선택하세요. 그다음 HTTPS 또는 localhost 페이지에서 마이크 버튼을 사용하세요.",
+  "openVoice": "설정 → 음성 열기",
+  "licence": "TinyASR는 모델을 포함해 Dmytro Karaush의 작품이며 {licence} 라이선스를 따릅니다. 모델: {page}"
+}
