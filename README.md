@@ -3,7 +3,7 @@
 Dictate in KT's message box on the device where you speak. TinyASR runs in a browser worker with single-threaded WebAssembly. Neither audio nor language detection goes to the KT host. The extension downloads model files from GitHub. Dictation puts the transcript in the message box for you to review; hands-free conversations send what you said when you pause.
 
 > [!IMPORTANT]
-> **Requires KT Core support for `voice-recognizer` (UI SDK 1.3).** To use this package with an official KT release, wait for [Core PR #877](https://github.com/Kohaku-Lab/KohakuTerrarium/pull/877) to merge and for a release that includes it. To try it sooner, build KT from the [PR branch](https://github.com/SLAPaper/KohakuTerrarium/tree/feat/client-asr). See [issue #876](https://github.com/Kohaku-Lab/KohakuTerrarium/issues/876) for the design discussion.
+> **Requires KohakuTerrarium 3.0.3 or later with UI SDK 1.3.** Browser recognition was added in [Core PR #877](https://github.com/Kohaku-Lab/KohakuTerrarium/pull/877). See [issue #876](https://github.com/Kohaku-Lab/KohakuTerrarium/issues/876) for the design discussion.
 
 This is a separate package from [Kohaku-Lab/kt-tinyasr](https://github.com/Kohaku-Lab/kt-tinyasr), which runs on the computer hosting KT. You can install both.
 

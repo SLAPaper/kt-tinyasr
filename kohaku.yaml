@@ -1,5 +1,6 @@
 name: kt-tinyasr-browser
 version: 0.1.0
+framework: ">=3.0.3"
 description: Browser-side multilingual speech recognition (TinyASR WebAssembly); the recording stays in this browser.
 description_i18n:
   zh-CN: 在浏览器本地运行的多语言语音识别（TinyASR WebAssembly）；录音不离开这台设备。
