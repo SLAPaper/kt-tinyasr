@@ -10,7 +10,7 @@
  * with an English programming term, e.g. macOS `say -v Tingting
  * --data-format=LEI16@16000 --file-format=WAVE -o code01.wav
  * '这个项目用 Docker 部署，先跑一下 git diff 看看改动。'`) adds the
- * context-word check. Without the files the tests skip.
+ * context-word checks. Without the files the tests skip.
  */
 
 import assert from "node:assert/strict"
@@ -187,6 +187,7 @@ test(
       assert.equal(engine.version, 10)
       assert.deepEqual(engine.languages, ["zh-Hans", "zh-Hant"])
       assert.ok(engine.chunkMs > 0)
+      assert.equal(typeof engine.session, "function")
       assert.equal(await engine.transcribe(new Float32Array(16000), { language: "zh-Hans" }), "")
     } finally {
       engine.dispose()
@@ -215,6 +216,170 @@ test(
         "context words do not make silence speak",
       )
       assert.ok(runtime.memoryBytes <= loaded + 2 * 1024 * 1024, "context graph stays inside the loaded memory")
+    } finally {
+      runtime.dispose()
+    }
+  },
+)
+
+function pushChunks(handle, samples, sizes = [640]) {
+  const previews = []
+  for (let off = 0, step = 0; off < samples.length; step++) {
+    const end = Math.min(off + sizes[step % sizes.length], samples.length)
+    previews.push(handle.push(samples.subarray(off, end)))
+    off = end
+  }
+  return previews
+}
+
+const closedError = (error) => error instanceof TinyAsrError && error.code === "engine_failed"
+
+test(
+  "session pushes full previews of any chunk size, biases beam 4 with words and frees idempotently",
+  { skip: !(zhPath && vadPath && zhWavPath) && SKIP_HINT, timeout: 60000 },
+  async () => {
+    const runtime = createTinyAsrRuntime(await WebAssembly.compile(wasmBytes()))
+    runtime.loadModel(bytes(zhPath), bytes(vadPath))
+    try {
+      const zh = readWav(zhWavPath)
+      const session = runtime.session({ language: "zh-Hans" })
+      const previews = pushChunks(session, zh, [1, 640, 37, 3200, 3, 1600])
+      assert.ok(previews.every((one) => typeof one === "string"))
+      assert.ok(previews.at(-1).includes("今天") && previews.at(-1).includes("公园"), `full preview, not last-chunk delta: ${previews.at(-1)}`)
+      assert.ok(new Set(previews).size > 2, "preview updates while audio streams in")
+      assert.equal(session.push(new Float32Array(0)), previews.at(-1), "an empty push changes nothing")
+      assert.throws(() => session.push(new Int16Array(640)), TypeError)
+      assert.equal(typeof session.push(new Float32Array(0)), "string", "session still works after a bad push")
+      session.free()
+      session.free()
+      assert.throws(() => session.push(zh.subarray(0, 640)), closedError)
+
+      const two = new Float32Array(zh.length * 2 + 40000)
+      two.set(zh, 0)
+      two.set(zh, zh.length + 40000)
+      const gap = zh.length + 36000
+      const acrossPause = runtime.session({ language: "zh-Hans" })
+      const pausePreview = pushChunks(acrossPause, two.subarray(0, gap), [1600]).at(-1)
+      const afterSecond = pushChunks(acrossPause, two.subarray(gap), [1600]).at(-1)
+      acrossPause.free()
+      assert.ok(pausePreview.includes("公园"), `committed words stay in the preview during a pause: ${pausePreview}`)
+      assert.equal((afterSecond.match(/今天/g) || []).length, 2, `preview keeps earlier committed words too: ${afterSecond}`)
+
+      if (codeWavPath) {
+        const code = readWav(codeWavPath)
+        const plainSession = runtime.session({ language: "zh-Hans" })
+        const plain = pushChunks(plainSession, code).at(-1)
+        plainSession.free()
+        assert.ok(!plain.includes("Docker"), `model misses Docker without words: ${plain}`)
+
+        const biasedSession = runtime.session({
+          language: "zh-Hans",
+          words: ["  Docker\n", "", null, 42, "git", "Docker"],
+        })
+        const biased = pushChunks(biasedSession, code).at(-1)
+        biasedSession.free()
+        assert.ok(biased.includes("Docker"), `default beam 4 uses context words: ${biased}`)
+
+        const silentSession = runtime.session({ language: "zh-Hans", words: ["Docker", "git"] })
+        const silent = pushChunks(silentSession, new Float32Array(32000))
+        silentSession.free()
+        assert.ok(silent.every((one) => one === ""), "context words never make silence speak")
+      }
+    } finally {
+      runtime.dispose()
+    }
+  },
+)
+
+test(
+  "interleaved sessions stay independent and freeing them leaks no WASM memory",
+  { skip: !(zhPath && vadPath && zhWavPath && codeWavPath) && `${SKIP_HINT} and a code*.wav`, timeout: 90000 },
+  async () => {
+    const runtime = createTinyAsrRuntime(await WebAssembly.compile(wasmBytes()))
+    runtime.loadModel(bytes(zhPath), bytes(vadPath))
+    try {
+      const zh = readWav(zhWavPath)
+      const code = readWav(codeWavPath)
+      const a = runtime.session({ language: "zh-Hans" })
+      const b = runtime.session({ language: "zh-Hans", words: ["Docker"] })
+      const half = Math.floor(Math.min(zh.length, code.length) / 2 / 640) * 640
+      let lastA = ""
+      let lastB = ""
+      for (let off = 0; off < half; off += 640) {
+        lastA = a.push(zh.subarray(off, off + 640))
+        lastB = b.push(code.subarray(off, off + 640))
+      }
+      b.free()
+      for (let off = half; off < zh.length; off += 640) {
+        lastA = a.push(zh.subarray(off, Math.min(off + 640, zh.length)))
+      }
+      a.free()
+      assert.ok(lastA.includes("公园") && !lastA.includes("项目"), `session A unaffected by session B: ${lastA}`)
+      assert.ok(lastB.includes("项目") && !lastB.includes("今天"), `session B heard its own audio: ${lastB}`)
+
+      const warmSession = runtime.session({ language: "zh-Hans" })
+      warmSession.push(zh.subarray(0, 16000))
+      warmSession.free()
+      const warm = runtime.memoryBytes
+      for (let i = 0; i < 64; i++) {
+        const s = runtime.session({ language: "zh-Hans", words: i % 2 ? ["Docker"] : [] })
+        s.push(zh.subarray(0, 16000))
+        s.free()
+      }
+      assert.ok(runtime.memoryBytes <= warm + 2 * 1024 * 1024, `freed sessions do not accumulate memory (${runtime.memoryBytes} vs ${warm})`)
+    } finally {
+      runtime.dispose()
+    }
+  },
+)
+
+test(
+  "model switch, unload and dispose close open sessions safely and bad session options fail cleanly",
+  { skip: !(zhPath && vadPath && zhWavPath) && SKIP_HINT, timeout: 60000 },
+  async () => {
+    const runtime = createTinyAsrRuntime(await WebAssembly.compile(wasmBytes()))
+    runtime.loadModel(bytes(zhPath), bytes(vadPath))
+    try {
+      const zh = readWav(zhWavPath)
+      const s1 = runtime.session({ language: "zh-Hans" })
+      const s2 = runtime.session({ language: "zh-Hans" })
+      s1.push(zh.subarray(0, 16000))
+      s2.push(zh.subarray(0, 16000))
+      runtime.loadModel(bytes(enPath || zhPath), bytes(vadPath))
+      assert.throws(() => s1.push(zh.subarray(0, 640)), closedError)
+      assert.throws(() => s2.push(zh.subarray(0, 640)), closedError)
+      s1.free()
+      s2.free()
+
+      const missingLang = enPath ? "zh-Hans" : "en"
+      for (const language of ["", "zh,en", missingLang]) {
+        assert.throws(() => runtime.session({ language }), closedError, `language ${JSON.stringify(language)} must fail`)
+      }
+
+      const stillWorks = runtime.session({ language: runtime.languages[0] })
+      pushChunks(stillWorks, zh.subarray(0, 16000))
+      stillWorks.free()
+
+      if (enPath && enWavPath) {
+        const enSession = runtime.session({ language: "en" })
+        const enText = pushChunks(enSession, readWav(enWavPath)).at(-1)
+        enSession.free()
+        assert.ok(enText.includes("park"), `session honours the requested language: ${enText}`)
+      }
+
+      const open = runtime.session({ language: runtime.languages[0] })
+      runtime.unloadModel()
+      assert.equal(runtime.loaded, false)
+      assert.throws(() => open.push(zh.subarray(0, 640)), closedError)
+      open.free()
+      assert.throws(() => runtime.session({ language: runtime.languages[0] || "zh-Hans" }), closedError, "no session without a model")
+
+      runtime.loadModel(bytes(zhPath), bytes(vadPath))
+      const beforeDispose = runtime.session({ language: "zh-Hans" })
+      runtime.dispose()
+      assert.throws(() => beforeDispose.push(zh.subarray(0, 640)), closedError)
+      beforeDispose.free()
+      assert.throws(() => runtime.session({ language: "zh-Hans" }), closedError, "no session after dispose")
     } finally {
       runtime.dispose()
     }

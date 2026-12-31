@@ -8,14 +8,17 @@
  *                   { id, type: "lid", lid, vad }     load the language detector
  *                   { id, type: "detect", samples, candidates }
  *                   { id, type: "transcribe", samples, language, words }  (Float32 transferred)
+ *                   { id, type: "session-open", sessionId, language, words }  preview session on loaded model
+ *                   { id, type: "session-push", sessionId, samples }          (Float32 transferred)
+ *                   { id, type: "session-close", sessionId }                 free the preview session
  *                   { id, type: "cancel", target }    a request id
  *                   { type: "close" }
- *   worker -> main  { id, ok: true }                       answer to "wasm"
+ *   worker -> main  { id, ok: true }                       answer to "wasm", "session-open", "session-close"
  *                   { id, ok: true, version, languages, chunkMs }   answer to "open"
  *                   { id, ok: true, languages }            answer to "lid"
  *                   { id, ok: true, language, p }          answer to "detect" ("" when nobody speaks)
- *                   { id, ok: true, text }                 answer to "transcribe"
- *                   { id, cancelled: true }                after "cancel"
+ *                   { id, ok: true, text }                 answer to "transcribe" or "session-push"
+ *                   { id, cancelled: true }                after "cancel" or for a closed session's push
  *                   { id, ok: false, code, message }       any failure
  */
 
@@ -25,8 +28,15 @@ import { openTinyLid } from "./lid.js"
 let wasmModule = null
 let asr = null
 let lid = null
+let liveSession = null
 const cancelled = new Set()
 const running = new Set()
+
+function closeLiveSession() {
+  const current = liveSession
+  liveSession = null
+  current?.handle.free()
+}
 
 function failure(error) {
   const code = error?.code || "engine_failed"
@@ -52,6 +62,7 @@ self.onmessage = async (event) => {
       return
     }
     if (msg.type === "close") {
+      closeLiveSession()
       asr?.dispose()
       asr = null
       lid?.dispose()
@@ -61,6 +72,7 @@ self.onmessage = async (event) => {
     }
     if (msg.type === "open") {
       if (!wasmModule) throw new TinyAsrError("engine_failed", "tinyasr wasm is not loaded")
+      closeLiveSession()
       if (!asr) asr = createTinyAsrRuntime(wasmModule)
       asr.loadModel(msg.model, msg.vad)
       self.postMessage({
@@ -94,6 +106,33 @@ self.onmessage = async (event) => {
         cancelled.delete(msg.id)
         running.delete(msg.id)
       }
+      return
+    }
+    if (msg.type === "session-open") {
+      if (!asr) throw new TinyAsrError("engine_failed", "tinyasr is not open")
+      closeLiveSession()
+      const handle = asr.session({ language: msg.language || undefined, words: msg.words })
+      liveSession = { id: msg.sessionId, handle }
+      self.postMessage({ id: msg.id, ok: true })
+      return
+    }
+    if (msg.type === "session-push") {
+      if (!liveSession || liveSession.id !== msg.sessionId) {
+        self.postMessage({ id: msg.id, cancelled: true })
+        return
+      }
+      try {
+        const text = liveSession.handle.push(msg.samples)
+        self.postMessage({ id: msg.id, ok: true, text })
+      } catch (error) {
+        closeLiveSession()
+        self.postMessage({ id: msg.id, ...failure(error) })
+      }
+      return
+    }
+    if (msg.type === "session-close") {
+      if (liveSession && (!msg.sessionId || liveSession.id === msg.sessionId)) closeLiveSession()
+      self.postMessage({ id: msg.id, ok: true })
       return
     }
     if (msg.type === "transcribe") {

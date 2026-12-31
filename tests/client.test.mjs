@@ -94,7 +94,7 @@ function hangingFetch(signal) {
 
 function installFakes({ fetchFor, worker = {}, onPut } = {}) {
   const store = fakeCaches({ onPut })
-  const state = { fetches: [], workers: [], received: [] }
+  const state = { fetches: [], workers: [], received: [], sessions: [] }
   const saved = {
     fetch: globalThis.fetch,
     Worker: globalThis.Worker,
@@ -111,6 +111,7 @@ function installFakes({ fetchFor, worker = {}, onPut } = {}) {
       this.onerror = null
       this.onmessageerror = null
       this.inFlight = new Map()
+      this.session = null
       state.workers.push(this)
     }
     postMessage(msg) {
@@ -144,6 +145,22 @@ function installFakes({ fetchFor, worker = {}, onPut } = {}) {
       if (msg.type === "lid") return this.reply({ id: msg.id, ok: true, languages: ["zh", "en"] })
       if (msg.type === "open") return this.reply({ id: msg.id, ok: true, version: 10, languages: ["x"], chunkMs: 640 })
       if (msg.type === "transcribe") return this.reply({ id: msg.id, ok: true, text: worker.text ?? "ok" })
+      if (msg.type === "session-open") {
+        this.session = { id: msg.sessionId, language: msg.language, words: msg.words, lengths: [], closed: false }
+        state.sessions.push(this.session)
+        return this.reply({ id: msg.id, ok: true })
+      }
+      if (msg.type === "session-push") {
+        if (!this.session || this.session.id !== msg.sessionId) return this.reply({ id: msg.id, cancelled: true })
+        this.session.lengths.push(msg.samples.length)
+        const text = typeof worker.sessionText === "function" ? worker.sessionText(msg, this.session) : (worker.sessionText ?? "preview")
+        return this.reply({ id: msg.id, ok: true, text })
+      }
+      if (msg.type === "session-close") {
+        if (this.session) this.session.closed = true
+        this.session = null
+        return this.reply({ id: msg.id, ok: true })
+      }
       if (msg.type === "detect") {
         const language = typeof worker.detect === "function" ? worker.detect(msg) : (worker.detect ?? "zh")
         return this.reply({ id: msg.id, ok: true, language, p: 0.9 })
@@ -575,4 +592,199 @@ test("dispose aborts the first download and terminates the worker", { timeout: 3
   } finally {
     fakes.restore()
   }
+})
+
+async function withEngine(options, fn) {
+  const fakes = installFakes(options)
+  const engine = engineOf()
+  try {
+    return await fn(engine, fakes)
+  } finally {
+    engine.dispose()
+    fakes.restore()
+  }
+}
+
+const blocks = (count, size = 1600) => Array.from({ length: count }, (_, i) => new Int16Array(size).fill(10 + i))
+
+async function* streamOf(chunks, track = {}) {
+  try {
+    for (let i = 0; i < chunks.length; i++) {
+      track.before?.(i)
+      yield chunks[i]
+    }
+    track.done = true
+  } finally {
+    track.closed = true
+  }
+}
+
+test("a lost preview session does not cancel the final file pass", { timeout: 3000 }, async () => {
+  let failed = false
+  await withEngine(
+    {
+      worker: {
+        text: "all words",
+        onMessage(msg, w) {
+          if (msg.type !== "session-push") return false
+          failed = true
+          w.reply({ id: msg.id, cancelled: true })
+          return true
+        },
+      },
+    },
+    async (engine) => {
+      async function* audio() {
+        for (let i = 0; i < 12; i++) {
+          yield new Int16Array(1600).fill(i)
+          if (i === 3) assert.ok(await waitFor(() => failed), "the preview push ran before EOF")
+        }
+      }
+      assert.equal(await engine.live({ audio: audio(), language: "zh-CN" }), "all words")
+    },
+  )
+})
+
+test("a slow preview push never holds back audio to EOF, and finishes before the file pass", { timeout: 3000 }, async () => {
+  let held = null
+  await withEngine(
+    {
+      worker: {
+        text: "file-final",
+        onMessage(msg, w) {
+          if (msg.type !== "session-push" || held) return false
+          held = msg
+          w.hold(msg)
+          return true
+        },
+      },
+    },
+    async (engine, fakes) => {
+      const track = {}
+      const run = engine.live({ audio: streamOf(blocks(40), track), language: "zh-CN" })
+      run.catch(() => {})
+      assert.ok(await waitFor(() => track.done === true), "audio reached EOF while the first preview push is still in flight")
+      assert.ok(held !== null, "a preview push was in flight")
+      const received = fakes.state.received
+      assert.equal(received.filter((m) => m.type === "session-push").length, 1, "no second preview push while one is in flight")
+      assert.equal(received.some((m) => m.type === "transcribe"), false, "the file pass waits for the in-flight push")
+      fakes.state.workers[0].release(held)
+      assert.equal(await run, "file-final")
+      assert.equal(received.filter((m) => m.type === "session-push").length, 1, "EOF skipped stale previews")
+      assert.ok(
+        received.findLastIndex((m) => m.type === "session-close") < received.findIndex((m) => m.type === "transcribe"),
+        "the preview session closes before the file pass",
+      )
+    },
+  )
+})
+
+test("aborting live with a preview in flight rejects AbortError and frees the worker", { timeout: 3000 }, async () => {
+  let held = null
+  await withEngine(
+    {
+      worker: {
+        text: "after",
+        onMessage(msg, w) {
+          if (msg.type !== "session-push" || held) return false
+          held = msg
+          w.hold(msg)
+          return true
+        },
+      },
+    },
+    async (engine, fakes) => {
+      const controller = new AbortController()
+      let ended = false
+      async function* audio() {
+        for (let i = 0; i < 12; i++) {
+          if (i === 4) await new Promise((resolve) => controller.signal.addEventListener("abort", resolve, { once: true }))
+          yield new Int16Array(1600).fill(i)
+        }
+        ended = true
+      }
+      const run = engine.live({ audio: audio(), language: "zh-CN", signal: controller.signal })
+      run.catch(() => {})
+      assert.ok(await waitFor(() => held !== null), "the first preview push started")
+      controller.abort()
+      await assert.rejects(run, (error) => error?.name === "AbortError")
+      assert.equal(ended, false, "audio consumption stopped at the abort")
+      assert.ok(fakes.state.sessions.every((s) => s.closed), "the preview session was freed")
+      assert.equal(await engine.transcribe({ samples: new Int16Array(1600), language: "zh-CN" }), "after")
+    },
+  )
+})
+
+test("live detects the language before previewing and passes words to the session and the file pass", { timeout: 3000 }, async () => {
+  await withEngine({ worker: { text: "file", detect: "ja", sessionText: "preview" } }, async (engine, fakes) => {
+    fakes.install("zh")
+    fakes.install("ja")
+    async function* audio() {
+      for (let i = 0; i < 30; i++) {
+        yield new Int16Array(1600).fill(i)
+        if (i === 19) assert.ok(await waitFor(() => fakes.state.sessions.length > 0), "the session opened after tinylid")
+      }
+    }
+    const text = await engine.live({ audio: audio(), language: "", words: ["  Docker ", "git"], preview: () => {} })
+    assert.equal(text, "file")
+    const detects = fakes.state.received.filter((m) => m.type === "detect")
+    assert.equal(detects.length, 2, "the preview and the file pass each detect once")
+    assert.deepEqual(detects[0].candidates.slice().sort(), ["ja", "zh"])
+    assert.equal(fakes.state.sessions[0]?.language, "ja", "the preview session uses the detected language")
+    assert.deepEqual(fakes.state.sessions[0]?.words, ["Docker", "git"])
+    const file = fakes.state.received.find((m) => m.type === "transcribe")
+    assert.equal(file.language, "ja")
+    assert.deepEqual(file.words, ["Docker", "git"], "words reach both preview and file passes")
+  })
+})
+
+test("live rolls 12 s preview windows at one push in flight and returns the file pass", { timeout: 3000 }, async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  let replied = 0
+  let windowIndex = -1
+  await withEngine(
+    {
+      worker: {
+        text: "file-final",
+        sessionText: () => ["alpha", "beta", "gamma"][windowIndex],
+        onMessage(msg, w) {
+          if (msg.type === "session-open") windowIndex++
+          if (msg.type !== "session-push") return false
+          inFlight++
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          setTimeout(() => {
+            inFlight--
+            replied++
+            w.autoReply(msg)
+          }, 1)
+          return true
+        },
+      },
+    },
+    async (engine, fakes) => {
+      const previews = []
+      async function* audio() {
+        for (let i = 0; i < 280; i++) {
+          if (i > 0 && i % 4 === 0) {
+            const want = i / 4
+            assert.ok(await waitFor(() => replied >= want), "the previous preview push finished")
+          }
+          yield new Int16Array(1600).fill(10 + i)
+        }
+        assert.ok(await waitFor(() => replied >= 70), "the last preview push finished")
+      }
+      const text = await engine.live({ audio: audio(), language: "zh-CN", preview: (t) => previews.push(t) })
+      assert.equal(text, "file-final")
+      assert.equal(maxInFlight, 1, "one session-push in flight at most")
+      const pushes = fakes.state.received.filter((m) => m.type === "session-push")
+      assert.equal(pushes.length, 70)
+      assert.ok(pushes.every((m) => m.samples.length === 6400), "tiny blocks merged into 0.4 s pushes")
+      assert.deepEqual(fakes.state.sessions.map((s) => s.lengths.reduce((a, b) => a + b, 0)), [192000, 192000, 64000])
+      assert.ok(fakes.state.sessions.every((s) => s.closed), "every preview window freed")
+      assert.deepEqual(previews, ["alpha", "alpha beta", "alpha beta gamma"], "windows joined, unchanged preview skipped")
+      assert.equal(fakes.state.received.filter((m) => m.type === "transcribe")[0].samples.length, 280 * 1600)
+      assert.ok(fakes.state.received.findLastIndex((m) => m.type === "session-close") < fakes.state.received.findIndex((m) => m.type === "transcribe"))
+    },
+  )
 })

@@ -3,7 +3,7 @@
 Dictate in KT's message box on the device where you speak. TinyASR runs in a browser worker with single-threaded WebAssembly. Neither audio nor language detection goes to the KT host. The extension downloads model files from GitHub. Dictation puts the transcript in the message box for you to review; hands-free conversations send what you said when you pause.
 
 > [!IMPORTANT]
-> **Requires KohakuTerrarium 3.0.3 or later with UI SDK 1.3.** Browser recognition was added in [Core PR #877](https://github.com/Kohaku-Lab/KohakuTerrarium/pull/877). See [issue #876](https://github.com/Kohaku-Lab/KohakuTerrarium/issues/876) for the design discussion.
+> **Requires KohakuTerrarium 3.0.3 or later with UI SDK 1.3 for whole-recording dictation.** Browser recognition was added in [Core PR #877](https://github.com/Kohaku-Lab/KohakuTerrarium/pull/877). See [issue #876](https://github.com/Kohaku-Lab/KohakuTerrarium/issues/876) for the design discussion. Live preview additionally needs a KT build that provides UI SDK 1.4 (`live` in `kt.registerVoiceRecognizer`); do not assume any published KT release already includes it. On UI SDK 1.3 the extension still loads (`ui.sdk: ">=1.3,<2"`): the third registration argument is ignored and each finished recording is transcribed as a whole, with no live preview.
 
 This is a separate package from [Kohaku-Lab/kt-tinyasr](https://github.com/Kohaku-Lab/kt-tinyasr), which runs on the computer hosting KT. You can install both.
 
@@ -17,7 +17,17 @@ kt install "$PWD" --no-deps
 
 1. Reload KT on HTTPS or localhost. Open **Settings → TinyASR Browser**. Download the packs for the languages you speak (typically 35 MB per pack, plus about 6 MB shared). No need to download every pack.
 2. In **Settings → Voice → Model for voice input**, choose **TinyASR Browser** under **In this browser**. If you tried the Chinese-only prototype, select the new entry again. The Chinese model cache is reused.
-3. Under **You speak**, choose a language or let KT ask the extension to detect it each time. Tap the microphone in a message box, speak and tap again. Review the text and send it. For hands-free conversation, see below.
+3. Under **You speak**, choose a language or let KT ask the extension to detect it each time. Tap the microphone in a message box, speak and tap again. Review the text and send it. Live preview and hands-free conversation are described below.
+
+## Live preview
+
+On a KT build with UI SDK 1.4, ordinary message-box dictation with TinyASR selected uses `live` in addition to `recognize`. KT starts `live` once the recording reaches 0.4 s. Interim text appears above the message box after a short initial delay (longer when several candidate languages require a language-detection pass over initial speech first) and updates in batches. Preview text is temporary full text: KT shows it only while recording or writing and never inserts it into the draft or sends it by itself.
+
+TinyASR uses a streaming WebAssembly session only for preview, running in the same worker with beam 4 and context words. Longer previews may be split into rolling windows or pause briefly while audio is still arriving; window boundaries and update timing are approximate and no exact thresholds are promised. Preview failures (language candidates, language detection, model loading or session pushes, other than cancellation) are isolated: TinyASR closes the preview session and stops previewing for that recording, without failing the final transcription.
+
+Whatever the preview did, `live` consumes the audio stream to EOF and produces the final transcript with a **full whole-recording `transcribe`** — the same path as `recognize` (language detection on the complete audio when needed, beam 4 and context words). When you stop, KT replaces the preview with this complete final text at the cursor; it covers the entire recording and corrects any preview window-boundary errors.
+
+Cancelling aborts `signal`: TinyASR stops consuming immediately, closes and frees the session and rejects with `AbortError`, so the next recording starts cleanly in the same worker. Audio already delivered and processed before the cancel cannot be taken back. Retrying a failed or discarded recording with TinyASR calls `recognize` (whole-recording `transcribe`), never `live`, and KT never uploads a failed browser recording automatically.
 
 ## Hands-free conversation
 
@@ -36,7 +46,7 @@ There is one recognizer (`ext:kt-tinyasr-browser/tinyasr`) for all 38 model pack
 
 ## Context words and beam
 
-KT passes an optional `words: string[]` with each recording: the custom words from **Settings → Voice** plus the names of the current session (creatures, channels, project, files). The recognizer hands them to `tinyasr_file_set_context` before decoding, so the beam search favours these phrases. The list is trimmed, deduplicated and capped at 64 words of 200 characters. tinyasr's own raw-text extraction then filters it: words shorter than 3 characters, common single-token words, unpronounceable strings and phrases over 8 BPE pieces are ignored. In the measurements below `PR`, `git` and `diff` were such drops; words are a hint, and silence still returns no text.
+KT passes an optional `words: string[]` with each recording: the custom words from **Settings → Voice** plus the names of the current session (creatures, channels, project, files). The recognizer hands them to `tinyasr_file_set_context` before file decoding and to `tinyasr_session_set_context` for live preview sessions, so the beam search favours these phrases. The list is trimmed, deduplicated and capped at 64 words of 200 characters. tinyasr's own raw-text extraction then filters it: words shorter than 3 characters, common single-token words, unpronounceable strings and phrases over 8 BPE pieces are ignored. In the measurements below `PR`, `git` and `diff` were such drops; words are a hint, and silence still returns no text.
 
 The full-context beam width defaults to **4**, the same as the native TinyASR package: context biasing only acts in beam search (beam 1 is greedy and ignores the words completely). Measured on a Mac (Apple M5 Max, single-threaded WebAssembly, pinned `zh.tzf` and `en-ru-uk.tzf`, 11 Chinese sentences with English programming terms, a 23-word list, 12 ordinary Chinese sentences, silence and noise):
 

@@ -6,7 +6,8 @@
  * commit 8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0): the same C-API calls, no
  * page UI, no paragraph model, no extra VAD.
  *
- * Input: 16 kHz mono Float32 in [-1, 1]. Output: the recognised words, joined.
+ * Input: 16 kHz mono Float32 in [-1, 1]. Output: the recognised words, joined,
+ * from a recorded file (`transcribe`) or a live session (`session`).
  */
 
 /** 5 s of 16 kHz audio, the chunk the reference page pushes to a file. */
@@ -86,6 +87,7 @@ export function createTinyAsrRuntime(module) {
   /** Views are rebuilt each read: the WASM memory can grow and replace its buffer. */
   const view = () => new Uint8Array(mem.buffer)
   const cstr = (ptr) => {
+    if (!ptr) return ""
     const v = view()
     let end = ptr
     while (v[end]) end++
@@ -108,8 +110,10 @@ export function createTinyAsrRuntime(module) {
   let languages = []
   let chunkMs = 0
   let disposed = false
+  const sessions = new Set()
 
   function unload() {
+    for (const close of [...sessions]) close()
     if (!model) return
     ex.tinyasr_free(model)
     model = null
@@ -211,6 +215,98 @@ export function createTinyAsrRuntime(module) {
     }
   }
 
+  /**
+   * Start a live preview session on the loaded model (`beam` defaults to 4,
+   * `words` bias its full-context passes). `push` takes any length of 16 kHz
+   * Float32 and synchronously returns the full preview so far (committed
+   * words plus the open words and tail, with later revisions applied). `free`
+   * ends and frees the session without a final pass and is idempotent.
+   * Unloading or switching the model frees every open session first, since a
+   * session borrows the model.
+   */
+  function session({ language = "zh-Hans", words, beam } = {}) {
+    if (disposed) throw new TinyAsrError("engine_failed", "tinyasr was disposed")
+    if (!model) throw new TinyAsrError("engine_failed", "tinyasr has no model loaded")
+    const width = Number.isInteger(beam) && beam > 0 ? beam : DEFAULT_BEAM
+    const langBytes = encoder.encode(language + "\0")
+    const langPtr = put(langBytes)
+    const errPtr = alloc(512)
+    view()[errPtr] = 0
+    let s = 0
+    try {
+      s = ex.tinyasr_session_new(model, langPtr, ex.tinyasr_clock(), width, 0, errPtr, 512)
+      const why = cstr(errPtr)
+      if (!s) throw new TinyAsrError("engine_failed", why || `tinyasr cannot recognise "${language}"`)
+      const context = contextWords(words).join("\n")
+      if (context) {
+        const contextBytes = encoder.encode(context + "\0")
+        const contextPtr = put(contextBytes)
+        try {
+          ex.tinyasr_session_set_context(s, contextPtr, 0, 0, 0)
+        } finally {
+          ex.tinyasr_dealloc(contextPtr, contextBytes.byteLength)
+        }
+      }
+    } catch (error) {
+      if (s) ex.tinyasr_session_free(s)
+      throw error
+    } finally {
+      ex.tinyasr_dealloc(langPtr, langBytes.byteLength)
+      ex.tinyasr_dealloc(errPtr, 512)
+    }
+
+    let committed = []
+    let open = []
+    let tail = []
+    const text = () => joinWords([...committed, ...open, ...tail])
+    const apply = (json) => {
+      for (const event of JSON.parse(json || "[]")) {
+        if (event.type === "commit") {
+          committed.push(...event.words)
+          open = []
+          tail = []
+        } else if (event.type === "replace") {
+          committed = [...(event.words || [])]
+          open = []
+          tail = []
+        } else if (event.type === "partial") {
+          open = event.open || []
+          tail = event.tail || []
+        }
+      }
+      return text()
+    }
+    const close = () => {
+      if (!s) return
+      const ptr = s
+      s = 0
+      sessions.delete(close)
+      try {
+        ex.tinyasr_session_free(ptr)
+      } catch {
+        // A trapped instance may refuse further calls; its memory goes with the runtime.
+      }
+    }
+    sessions.add(close)
+
+    return {
+      push(samples) {
+        if (!s) throw new TinyAsrError("engine_failed", "tinyasr session is closed")
+        if (!(samples instanceof Float32Array)) throw new TypeError("samples must be a Float32Array (16 kHz mono)")
+        if (!samples.length) return text()
+        const size = samples.length * 4
+        const ptr = alloc(size)
+        try {
+          new Float32Array(mem.buffer, ptr, samples.length).set(samples)
+          return apply(cstr(ex.tinyasr_session_push(s, ptr, samples.length)))
+        } finally {
+          ex.tinyasr_dealloc(ptr, size)
+        }
+      },
+      free: close,
+    }
+  }
+
   function dispose() {
     if (disposed) return
     disposed = true
@@ -221,6 +317,7 @@ export function createTinyAsrRuntime(module) {
     loadModel,
     unloadModel: unload,
     transcribe,
+    session,
     dispose,
     get version() {
       return version
@@ -242,7 +339,7 @@ export function createTinyAsrRuntime(module) {
 
 /**
  * Load the WASM module, one recognizer model and the Silero VAD (uncompressed
- * bytes). Returns `{ version, chunkMs, languages, transcribe, dispose }`.
+ * bytes). Returns `{ version, chunkMs, languages, transcribe, session, dispose }`.
  */
 export async function openTinyAsr({ wasm, model, vad }) {
   const module = wasm instanceof WebAssembly.Module ? wasm : await WebAssembly.compile(wasm)
